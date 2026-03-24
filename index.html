@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>电池 SOH 预测分析</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Helvetica Neue',sans-serif;background:#f5f5f3;color:#1a1a1a;min-height:100vh}
+  .container{max-width:900px;margin:0 auto;padding:2rem 1.5rem}
+  .header{margin-bottom:2rem}
+  .header h1{font-size:22px;font-weight:500;color:#1a1a1a}
+  .header p{font-size:13px;color:#888;margin-top:6px}
+  .upload-zone{border:1.5px dashed #ccc;border-radius:12px;padding:3rem;text-align:center;cursor:pointer;transition:all 0.15s;margin-bottom:1.5rem;background:#fff}
+  .upload-zone:hover{border-color:#888;background:#fafafa}
+  .upload-zone.dragover{border-color:#1D9E75;background:#f0faf6}
+  .upload-icon{width:40px;height:40px;margin:0 auto 14px;color:#bbb}
+  .upload-zone h2{font-size:15px;font-weight:500;color:#444;margin-bottom:6px}
+  .upload-zone p{font-size:13px;color:#999}
+  .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:1.5rem}
+  @media(max-width:600px){.metrics{grid-template-columns:repeat(2,1fr)}.bottom-row{grid-template-columns:1fr!important}}
+  .metric{background:#fff;border-radius:10px;padding:1rem 1.25rem;border:0.5px solid #e8e8e6}
+  .metric-label{font-size:12px;color:#999;margin-bottom:6px}
+  .metric-value{font-size:22px;font-weight:500;color:#1a1a1a}
+  .metric-sub{font-size:11px;color:#bbb;margin-top:4px}
+  .metric-value.good{color:#0F6E56}
+  .metric-value.warn{color:#BA7517}
+  .metric-value.bad{color:#A32D2D}
+  .card{background:#fff;border-radius:12px;padding:1.25rem 1.5rem;border:0.5px solid #e8e8e6;margin-bottom:1rem}
+  .card-title{font-size:13px;font-weight:500;color:#1a1a1a;margin-bottom:1rem}
+  .chart-wrap{position:relative;height:200px}
+  .bottom-row{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+  .predict-row{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .predict-row label{font-size:13px;color:#888;width:80px;flex-shrink:0}
+  .predict-row input[type=range]{flex:1;accent-color:#1D9E75}
+  .predict-row span{font-size:13px;font-weight:500;min-width:36px;text-align:right;color:#1a1a1a}
+  .predict-result{background:#f5f5f3;border-radius:10px;padding:0.75rem 1rem;display:flex;align-items:center;gap:12px;margin-bottom:1rem}
+  .predict-result .val{font-size:26px;font-weight:500;color:#1a1a1a}
+  .predict-result .desc{font-size:12px;color:#888;line-height:1.6}
+  .status-dot{width:9px;height:9px;border-radius:50%;background:#1D9E75;flex-shrink:0}
+  .status-dot.warn{background:#BA7517}
+  .status-dot.bad{background:#A32D2D}
+  table{width:100%;font-size:12px;border-collapse:collapse}
+  th{text-align:left;padding:6px 8px;color:#999;font-weight:400;border-bottom:0.5px solid #eee}
+  td{padding:6px 8px;color:#333;border-bottom:0.5px solid #eee}
+  tr:last-child td{border-bottom:none}
+  .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:6px;background:#e1f5ee;color:#0F6E56}
+  .badge.warn{background:#faeeda;color:#BA7517}
+  .badge.bad{background:#fcebeb;color:#A32D2D}
+  .hidden{display:none}
+  .footer{text-align:center;font-size:12px;color:#ccc;margin-top:2rem;padding-top:1rem;border-top:0.5px solid #eee}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>电池 SOH 预测分析</h1>
+    <p>上传设备导出的 xlsx 文件，自动解析健康状态趋势并预测剩余寿命</p>
+  </div>
+
+  <div class="upload-zone" id="dropzone">
+    <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+      <path d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M16 12l-4-4-4 4M12 8v8" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <h2>拖拽文件到此处，或点击选择</h2>
+    <p>支持新威 / 蓝电等设备导出的 .xlsx 文件（需包含"循环统计"Sheet）</p>
+    <input type="file" id="fileInput" accept=".xlsx" style="display:none">
+  </div>
+
+  <div id="dashboard" class="hidden">
+    <div class="metrics">
+      <div class="metric">
+        <div class="metric-label">总循环数</div>
+        <div class="metric-value" id="m-cycles">—</div>
+        <div class="metric-sub">有效放电循环</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">当前 SOH</div>
+        <div class="metric-value" id="m-soh">—</div>
+        <div class="metric-sub">最新循环健康状态</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">额定容量</div>
+        <div class="metric-value" id="m-cap">—</div>
+        <div class="metric-sub">首循环放电容量</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">平均衰减速率</div>
+        <div class="metric-value" id="m-rate">—</div>
+        <div class="metric-sub">每百循环 SOH 衰减</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">SOH 退化曲线</div>
+      <div class="chart-wrap"><canvas id="sohChart"></canvas></div>
+    </div>
+
+    <div class="bottom-row">
+      <div class="card" style="margin-bottom:0">
+        <div class="card-title">放电均压趋势</div>
+        <div class="chart-wrap"><canvas id="voltChart"></canvas></div>
+      </div>
+      <div class="card" style="margin-bottom:0">
+        <div class="card-title">寿命预测</div>
+        <div class="predict-row">
+          <label>预测循环数</label>
+          <input type="range" id="futureSlider" min="10" max="500" value="100" step="10">
+          <span id="futureVal">100</span>
+        </div>
+        <div class="predict-result">
+          <div class="status-dot" id="predDot"></div>
+          <div>
+            <div class="val" id="predSOH">—</div>
+            <div class="desc" id="predDesc">—</div>
+          </div>
+        </div>
+        <div class="card-title">近期循环明细</div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>循环</th><th>容量 (Ah)</th><th>均压 (V)</th><th>SOH</th><th>状态</th></tr></thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:1rem;text-align:right">
+      <button onclick="resetUpload()" style="font-size:13px;padding:6px 16px;border-radius:8px;border:0.5px solid #ccc;background:#fff;cursor:pointer;color:#666">重新上传</button>
+    </div>
+  </div>
+
+  <div class="footer">数据仅在本地浏览器处理，不会上传到任何服务器</div>
+</div>
+
+<script>
+let cycleData = [];
+let sohChartInst = null, voltChartInst = null;
+
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+
+dropzone.addEventListener('click', () => fileInput.click());
+dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+dropzone.addEventListener('drop', e => { e.preventDefault(); dropzone.classList.remove('dragover'); handleFile(e.dataTransfer.files[0]); });
+fileInput.addEventListener('change', e => handleFile(e.target.files[0]));
+
+function handleFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const wb = XLSX.read(e.target.result, { type: 'array' });
+      const sheet = wb.Sheets['循环统计'];
+      if (!sheet) { alert('未找到"循环统计"Sheet，请确认文件格式'); return; }
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: null });
+      parseData(rows);
+    } catch(err) { alert('文件解析失败：' + err.message); }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function parseTimeToSec(t) {
+  if (!t || typeof t !== 'string') return null;
+  const p = t.split(':');
+  if (p.length < 3) return null;
+  return parseInt(p[0])*3600 + parseInt(p[1])*60 + parseFloat(p[2]);
+}
+
+function parseData(rows) {
+  const parsed = [];
+  for (const row of rows) {
+    const cycleNum = parseFloat(row['循环号']);
+    if (isNaN(cycleNum)) continue;
+    const cap = parseFloat(row['总放电容量(Ah)']);
+    if (isNaN(cap) || cap < 10) continue;
+    parsed.push({
+      cycle: cycleNum,
+      capacity: cap,
+      voltMean: parseFloat(row['放电均压(V)']) || null,
+    });
+  }
+  if (parsed.length === 0) { alert('未能解析有效循环数据，请检查文件格式'); return; }
+  parsed.sort((a,b) => a.cycle - b.cycle);
+  const ratedCap = parsed[0].capacity;
+  parsed.forEach(r => r.soh = r.capacity / ratedCap);
+  cycleData = parsed;
+  renderDashboard(ratedCap);
+}
+
+function renderDashboard(ratedCap) {
+  document.getElementById('dashboard').classList.remove('hidden');
+  dropzone.classList.add('hidden');
+
+  const last = cycleData[cycleData.length - 1];
+  const first = cycleData[0];
+  const n = cycleData.length;
+
+  document.getElementById('m-cycles').textContent = n;
+
+  const sohEl = document.getElementById('m-soh');
+  sohEl.textContent = (last.soh * 100).toFixed(1) + '%';
+  sohEl.className = 'metric-value' + (last.soh >= 0.9 ? ' good' : last.soh >= 0.8 ? ' warn' : ' bad');
+
+  document.getElementById('m-cap').textContent = ratedCap.toFixed(2) + ' Ah';
+
+  const decayPer100 = n > 1 ? ((first.soh - last.soh) / (last.cycle - first.cycle) * 100) : 0;
+  document.getElementById('m-rate').textContent = decayPer100.toFixed(3) + '%';
+
+  const labels = cycleData.map(r => r.cycle);
+  const sohVals = cycleData.map(r => parseFloat((r.soh * 100).toFixed(3)));
+  const voltVals = cycleData.map(r => r.voltMean);
+
+  if (sohChartInst) sohChartInst.destroy();
+  sohChartInst = new Chart(document.getElementById('sohChart'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        { data: sohVals, borderColor: '#1D9E75', borderWidth: 1.5, fill: true, backgroundColor: 'rgba(29,158,117,0.06)', tension: 0.3, pointRadius: 0, pointHoverRadius: 4 },
+        { data: labels.map(() => 80), borderColor: '#E24B4A', borderWidth: 1, borderDash: [4,4], fill: false, tension: 0, pointRadius: 0 }
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { color: '#f0f0ee' }, ticks: { color: '#aaa', font: { size: 11 }, maxTicksLimit: 8 } },
+        y: { grid: { color: '#f0f0ee' }, ticks: { color: '#aaa', font: { size: 11 }, callback: v => v + '%' } }
+      }
+    }
+  });
+
+  if (voltChartInst) voltChartInst.destroy();
+  voltChartInst = new Chart(document.getElementById('voltChart'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{ data: voltVals, borderColor: '#378ADD', borderWidth: 1.5, fill: true, backgroundColor: 'rgba(55,138,221,0.06)', tension: 0.3, pointRadius: 0, pointHoverRadius: 4 }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { color: '#f0f0ee' }, ticks: { color: '#aaa', font: { size: 11 }, maxTicksLimit: 8 } },
+        y: { grid: { color: '#f0f0ee' }, ticks: { color: '#aaa', font: { size: 11 }, callback: v => v ? v.toFixed(2) + 'V' : '' } }
+      }
+    }
+  });
+
+  renderTable();
+  setupPredict();
+}
+
+function renderTable() {
+  const tbody = document.getElementById('tableBody');
+  const recent = cycleData.slice(-8);
+  tbody.innerHTML = recent.map(r => {
+    const sohPct = (r.soh * 100).toFixed(2);
+    const cls = r.soh >= 0.9 ? '' : r.soh >= 0.8 ? 'warn' : 'bad';
+    const label = r.soh >= 0.9 ? '正常' : r.soh >= 0.8 ? '注意' : '退化';
+    return `<tr>
+      <td>${r.cycle}</td>
+      <td>${r.capacity.toFixed(3)}</td>
+      <td>${r.voltMean ? r.voltMean.toFixed(3) : '—'}</td>
+      <td>${sohPct}%</td>
+      <td><span class="badge ${cls}">${label}</span></td>
+    </tr>`;
+  }).join('');
+}
+
+function setupPredict() {
+  const slider = document.getElementById('futureSlider');
+  const valEl = document.getElementById('futureVal');
+  function updatePred() {
+    const future = parseInt(slider.value);
+    valEl.textContent = future;
+    if (cycleData.length < 2) return;
+    const first = cycleData[0], last = cycleData[cycleData.length - 1];
+    const slope = (last.soh - first.soh) / (last.cycle - first.cycle);
+    const predSoh = Math.max(0, last.soh + slope * future);
+    const futureCycle = last.cycle + future;
+    document.getElementById('predSOH').textContent = (predSoh * 100).toFixed(1) + '%';
+    const dot = document.getElementById('predDot');
+    const desc = document.getElementById('predDesc');
+    if (predSoh >= 0.9) {
+      dot.className = 'status-dot';
+      desc.textContent = `第 ${futureCycle} 循环时，电池仍处于健康状态`;
+    } else if (predSoh >= 0.8) {
+      dot.className = 'status-dot warn';
+      desc.textContent = `第 ${futureCycle} 循环时，电池进入注意区间，建议加强监测`;
+    } else {
+      dot.className = 'status-dot bad';
+      const eolCycle = slope < 0 ? Math.round(last.cycle + (0.8 - last.soh) / slope) : futureCycle;
+      desc.textContent = `预计第 ${eolCycle} 循环前后寿命终止（SOH < 80%）`;
+    }
+  }
+  slider.addEventListener('input', updatePred);
+  updatePred();
+}
+
+function resetUpload() {
+  cycleData = [];
+  if (sohChartInst) { sohChartInst.destroy(); sohChartInst = null; }
+  if (voltChartInst) { voltChartInst.destroy(); voltChartInst = null; }
+  document.getElementById('dashboard').classList.add('hidden');
+  dropzone.classList.remove('hidden');
+  fileInput.value = '';
+}
+</script>
+</body>
+</html>
